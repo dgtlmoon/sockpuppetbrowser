@@ -102,7 +102,9 @@ docker run --rm --init -e CHROME_HEADFUL=true --security-opt seccomp=$(pwd)/chro
 
 ### Statistics
 
-Access `http://127.0.0.1:8080/stats` or which ever hostname you bind to, use `--sport` to specify something other than `8080`
+Access `http://127.0.0.1:8080/stats` or which ever hostname you bind to. Both ports are options of
+`server.py` - `--sport` for `/stats`, `--port` for the websocket - and `entrypoint.sh` passes its
+arguments through, so in compose: `command: ["/usr/local/bin/entrypoint.sh", "--port", "3001", "--sport", "8081"]`.
 
 ```json
 {
@@ -245,7 +247,7 @@ Control the browser viewport dimensions for screenshots and page rendering:
 
 **Via connection URL (recommended):**
 
-When running from in thedocker-compose.yml of changedetection.io project.
+When running from the docker-compose.yml of the changedetection.io project:
 ( https://github.com/dgtlmoon/changedetection.io/blob/dev/docker-compose.yml#L21 )
 ```
 - PLAYWRIGHT_DRIVER_URL=ws://browser-sockpuppet-chrome:3000/?--window-size=1920,1080
@@ -348,11 +350,18 @@ cd pyppeteer-tests
 python3 test_fetch_page.py          # loads example.com headless, headful and concurrently
 python3 test_temp_dir_cleanup.py    # /tmp is untouched after every teardown
 python3 test_container_layer.py     # nothing accumulates in the container's writable layer
+python3 test_profile_persistence.py # a reused --user-data-dir keeps its session
+python3 test_stale_profile_lock.py  # a profile locked by a dead container is still usable
+python3 test_orphan_processes.py    # nothing Chrome started outlives the connection
+python3 test_no_zombies.py          # orphans are reaped without --init (starts its own container)
+python3 test_stats_counters.py      # the /stats failure counters move when things fail (own container)
 python3 test_proxy_killed.py        # orphans are swept after a SIGKILL mid-connection
 ```
 
-`CDP_URL`, `STATS_URL`, `CONTAINER_NAME` and `TEST_URL` override where they point. The three
-that inspect the container need docker; `test_proxy_killed.py` stops and starts it.
+`CDP_URL`, `STATS_URL`, `CONTAINER_NAME` and `TEST_URL` override where they point. Everything
+except `test_fetch_page.py` needs docker: the tests inspect or restart the container under
+test, and two of them start a second one. Run `test_proxy_killed.py` last - it stops and
+starts the container.
 
 CI runs all of it against several browser builds in parallel - current Chrome Stable, a pinned
 Chrome, and the Chromium 119 image (`Dockerfile.chromium119`) that earlier releases shipped -
