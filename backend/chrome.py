@@ -14,6 +14,7 @@ default-executor threads per browser for the lifetime of the connection and exha
 
 import asyncio
 import glob
+import json
 import os
 import re
 import shutil
@@ -27,6 +28,7 @@ from collections import deque
 from urllib.parse import parse_qs, urlparse
 
 import psutil
+import websockets
 from loguru import logger
 
 from strtobool import strtobool
@@ -869,17 +871,46 @@ class ChromeInstance:
                 continue
         return None
 
+    async def _browser_close(self):
+        """Close the browser over CDP, the same graceful path `Browser.close` uses.
+
+        A client that merely drops its websocket has already gone, but our CDP connection to the
+        browser is still alive. Asking Chrome directly gives it the same clean shutdown - and the
+        same storage flush - as an explicit `Browser.close`, instead of relying on SIGHUP. That
+        matters for a cookie written moments before disconnect: Chromium 119 can tear down fast
+        enough after SIGHUP to leave the cookie backend uncommitted.
+        """
+        if self.proc is None or not self.devtools_url or self.proc.returncode is not None:
+            return False
+        try:
+            async with websockets.connect(self.devtools_url, open_timeout=1, close_timeout=1) as ws:
+                await ws.send(json.dumps({'id': 1, 'method': 'Browser.close'}))
+                logger.debug(f"WebSocket ID: {self.conn_id} - Asked Chrome to shut down: "
+                             f"Browser.close via CDP")
+                return True
+        except Exception as e:
+            logger.debug(f"WebSocket ID: {self.conn_id} - CDP Browser.close unavailable: {e}")
+            return False
+
     async def _graceful_stop(self):
         """Ask Chrome to shut down, so it flushes storage, and wait a moment for it to finish.
 
-        SIGHUP rather than SIGTERM: measured on Chrome 151, a cookie written a second earlier
-        survives SIGHUP and SIGINT but not SIGTERM (which exits ~100ms sooner) and not SIGKILL.
-        Local Storage survives all but SIGKILL. Without this the proxy SIGKILLs a browser that
-        may be mid-shutdown - including one the client politely asked to close - and whatever
-        it had not yet written is lost.
+        CDP `Browser.close` is preferred because it is the shutdown path Chrome itself treats as
+        graceful. SIGHUP is the fallback: measured on Chrome 151, a cookie written a second
+        earlier survives SIGHUP and SIGINT but not SIGTERM (which exits ~100ms sooner) and not
+        SIGKILL. Local Storage survives all but SIGKILL. Without this the proxy SIGKILLs a
+        browser that may be mid-shutdown - including one the client politely asked to close -
+        and whatever it had not yet written is lost.
         """
         if CHROME_SHUTDOWN_GRACE <= 0 or self.proc.returncode is not None:
             return
+
+        if await self._browser_close():
+            if await self._wait_for_exit(timeout=CHROME_SHUTDOWN_GRACE) is None:
+                logger.debug(f"WebSocket ID: {self.conn_id} - Chrome PID {self.pid} did not exit "
+                             f"within {CHROME_SHUTDOWN_GRACE}s of Browser.close, killing it")
+            return
+
         if not hasattr(signal, 'SIGHUP'):
             # Windows has no SIGHUP, and TerminateProcess gives Chrome no chance to flush.
             # Teardown falls through to _kill_tree(), which psutil handles cross-platform.

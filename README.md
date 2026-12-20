@@ -306,9 +306,11 @@ configuration - for example several clients built from one template, all sending
 which would otherwise turn into a stream of exit code 21 start failures whenever two of them
 overlap. Logins and cookies then don't carry over between connections.
 
-Sessions do survive a reused profile: on teardown the proxy SIGHUPs Chrome and gives it up to
+Sessions do survive a reused profile: on teardown the proxy asks Chrome for CDP `Browser.close`
+- the same graceful close an explicit client request uses - and then gives it up to
 `CHROME_SHUTDOWN_GRACE` seconds to exit on its own, which is what makes it flush its cookie
-store and Local Storage. It normally takes ~0.2s. Without that Chrome gets SIGKILLed and
+store and Local Storage. SIGHUP remains the fallback if CDP is unavailable. A clean shutdown
+normally takes ~0.2s. Without it Chrome gets SIGKILLed and
 anything written in the last 30 seconds is lost - Chrome batches cookie writes on a 30s timer,
 so a login done in a short session used to vanish silently. `sessionStorage` never carries
 over, by definition.
